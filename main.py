@@ -90,7 +90,6 @@ def create_silhouette(width=480, height=440):
 
 silhouette_image = create_silhouette()
 
-
 def display_silhouette(event=None):
 
     width = profile_label.winfo_width()
@@ -110,6 +109,27 @@ def display_silhouette(event=None):
     profile_label.image = photo
 
 profile_label.bind("<Configure>", display_silhouette)
+
+
+def display_profile_image(image_path):
+
+    width = profile_label.winfo_width()
+    height = profile_label.winfo_height()
+
+    if width <= 1 or height <= 1:
+        return
+
+    image = Image.open(image_path)
+
+    image = image.resize(
+        (width, height),
+        Image.Resampling.LANCZOS
+    )
+
+    photo = ImageTk.PhotoImage(image)
+
+    profile_label.config(image=photo)
+    profile_label.image = photo
 
 
 info_frame = tk.Frame(right_frame, bg=PANEL, highlightbackground=BLUE, highlightthickness=2)
@@ -182,7 +202,8 @@ def clear_profile():
 
     for field in fields:
         values[field].config(text="--")
-        record_value.config(text="--")
+
+    record_value.config(text="--")
 
     display_silhouette()
 
@@ -214,6 +235,8 @@ def update_profile(person):
         values[field].config(text=str(value))
 
     record_value.config(text=person.get("Disciplinary Record", "--"))
+
+    display_profile_image(person["Image"])
 
 clear_profile()
 

@@ -1,4 +1,3 @@
-
 import sqlite3
 import os
 
@@ -20,8 +19,9 @@ def create_database():
             name TEXT NOT NULL,
             age INTEGER,
             gender TEXT,
+            time_of_arrival TEXT,
             occupation TEXT,
-            description TEXT,
+            disciplinary_record TEXT,
             id_photo TEXT,
             registered_at DATETIME DEFAULT CURRENT_TIMESTAMP
         )
@@ -48,3 +48,4 @@ def create_database():
 
 if __name__ == "__main__":
     create_database()
+

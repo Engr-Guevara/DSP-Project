@@ -1,12 +1,12 @@
 """
-Train the face recognizer from your captured images.
+Builds the face database from your captured images.
 
-Expected folder layout (folder name = person_id from the `persons` table):
+Folder layout (folder name = person_id from the `persons` table):
 
     dataset/
         1/   img001.jpg ... img150.jpg
-        2/   img001.jpg ... img150.jpg
-        person_3/  ...        <- "person_3" also works
+        2/   ...
+        person_3/  ...      <- "person_3" also works
 
 Run:  python train.py
 """
@@ -16,7 +16,7 @@ import sqlite3
 import cv2
 import numpy as np
 
-from recognition import (MODEL_PATH, create_lbph, detect_faces, preprocess_face)
+from recognition import FaceEngine, EMBEDDINGS_PATH
 
 DATASET_PATH = "dataset"
 DB_PATH = "database/attendance_system.db"
@@ -32,12 +32,30 @@ def registered_ids():
     return ids
 
 
-def load_dataset():
-    faces, labels = [], []
-    known_ids = registered_ids()
+def find_face(engine, image):
+    faces = engine.detect(image)
+    if faces:
+        return faces[0]
 
+    # Photo may be a tight face crop: add a border around it and try again
+    h, w = image.shape[:2]
+    pad_y, pad_x = int(h * 0.4), int(w * 0.4)
+    padded = cv2.copyMakeBorder(
+        image, pad_y, pad_y, pad_x, pad_x, cv2.BORDER_REPLICATE
+    )
+    faces = engine.detect(padded)
+    if faces:
+        return faces[0], padded
+    return None
+
+
+def main():
     if not os.path.isdir(DATASET_PATH):
         raise SystemExit(f"Dataset folder '{DATASET_PATH}' not found.")
+
+    engine = FaceEngine()
+    known_ids = registered_ids()
+    embeddings, labels = [], []
 
     for folder in sorted(os.listdir(DATASET_PATH)):
         folder_path = os.path.join(DATASET_PATH, folder)
@@ -50,44 +68,42 @@ def load_dataset():
             print(f"[!] Folder '{folder}': person_id {person_id} is not in the database - skipped.")
             continue
 
-        used = skipped = 0
-        for file in os.listdir(folder_path):
+        used = no_face = 0
+        for file in sorted(os.listdir(folder_path)):
             if not file.lower().endswith(IMAGE_EXT):
                 continue
 
-            gray = cv2.imread(os.path.join(folder_path, file), cv2.IMREAD_GRAYSCALE)
-            if gray is None:
-                skipped += 1
+            image = cv2.imread(os.path.join(folder_path, file))
+            if image is None:
+                no_face += 1
                 continue
 
-            boxes = detect_faces(gray, min_size=(40, 40))
-            if boxes:
-                face = preprocess_face(gray, boxes[0])
-            else:
-                # No face found: assume the image is already a tight face crop
-                face = preprocess_face(gray)
+            found = find_face(engine, image)
+            if found is None:
+                no_face += 1
+                continue
 
-            faces.append(face)
+            if isinstance(found, tuple):
+                face, image = found      # padded image
+            else:
+                face = found
+
+            embeddings.append(engine.embed(image, face))
             labels.append(person_id)
             used += 1
 
-        print(f"Person {person_id}: {used} images used, {skipped} unreadable")
+        print(f"Person {person_id}: {used} usable images, {no_face} without a detectable face")
+        if used < 30:
+            print(f"   [!] Few usable images for person {person_id} - recognition may be weak.")
 
-    return faces, labels
+    if not embeddings:
+        raise SystemExit("No usable training images found.")
 
-
-def main():
-    faces, labels = load_dataset()
-    if not faces:
-        raise SystemExit("No training images found.")
-
-    print(f"\nTraining on {len(faces)} images of {len(set(labels))} people...")
-    model = create_lbph()
-    model.train(faces, np.array(labels))
-
-    os.makedirs(os.path.dirname(MODEL_PATH), exist_ok=True)
-    model.write(MODEL_PATH)
-    print(f"Model saved to {MODEL_PATH}")
+    os.makedirs(os.path.dirname(EMBEDDINGS_PATH), exist_ok=True)
+    np.savez(EMBEDDINGS_PATH,
+             embeddings=np.array(embeddings, dtype=np.float32),
+             labels=np.array(labels))
+    print(f"\nSaved {len(embeddings)} face records of {len(set(labels))} people to {EMBEDDINGS_PATH}")
 
 
 if __name__ == "__main__":

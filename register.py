@@ -16,13 +16,13 @@ def register_person():
     age = input("Enter age: ")
     gender = input("Enter gender: ")
     occupation = input("Enter occupation: ")
-    description = input("Enter description: ")
+    disciplinary_record = input("Enter description: ")
 
     cursor.execute("""
         INSERT INTO persons
-        (name, age, gender, occupation, description)
+        (name, age, gender, occupation, disciplinary_record)
         VALUES (?, ?, ?, ?, ?)
-    """, (name, age or None, gender, occupation, description))
+    """, (name, age or None, gender, occupation, disciplinary_record))
 
     person_id = cursor.lastrowid
 

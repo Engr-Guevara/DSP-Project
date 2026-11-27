@@ -1,7 +1,7 @@
 import cv2
 import os
 
-save_folder = "Sean&kawin"
+save_folder = "Sean"
 
 os.makedirs(save_folder, exist_ok=True)
 cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)

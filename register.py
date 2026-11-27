@@ -16,7 +16,7 @@ def register_person():
     age = input("Enter age: ")
     gender = input("Enter gender: ")
     occupation = input("Enter occupation: ")
-    disciplinary_record = input("Enter description: ")
+    disciplinary_record = input("Enter Record: ")
 
     cursor.execute("""
         INSERT INTO persons

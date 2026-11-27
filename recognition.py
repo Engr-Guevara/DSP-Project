@@ -1,69 +1,113 @@
 import os
 import cv2
+import numpy as np
 
-MODEL_PATH = "trained_model/trainer.yml"
-FACE_SIZE = (200, 200)
+MODEL_DIR = "models"
+YUNET_PATH = os.path.join(MODEL_DIR, "face_detection_yunet_2023mar.onnx")
+SFACE_PATH = os.path.join(MODEL_DIR, "face_recognition_sface_2021dec.onnx")
+EMBEDDINGS_PATH = "trained_model/embeddings.npz"
 
-# LBPH "confidence" is a distance: LOWER = better match.
-# If people get recognized as the wrong person, lower this (e.g. 60).
-# If registered people show as UNKNOWN, raise it (e.g. 80).
-CONFIDENCE_THRESHOLD = 70
+# Cosine similarity: HIGHER = better match (max 1.0).
+# Registered people show as UNKNOWN -> lower it (e.g. 0.33)
+# Strangers get matched             -> raise it (e.g. 0.45)
+COSINE_THRESHOLD = 0.40
 
-_CASCADE_PATH = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-_detector = cv2.CascadeClassifier(_CASCADE_PATH)
-
-
-def detect_faces(gray, min_size=(80, 80)):
-    """Return face boxes (x, y, w, h), largest first."""
-    faces = _detector.detectMultiScale(
-        gray, scaleFactor=1.2, minNeighbors=5, minSize=min_size
-    )
-    faces = sorted(faces, key=lambda b: b[2] * b[3], reverse=True)
-    return [tuple(int(v) for v in b) for b in faces]
+TOP_K = 5              # a person's score = average of their best K matches
+DETECT_SCORE = 0.7     # minimum face-detector confidence
 
 
-def preprocess_face(gray, box=None):
-    """Crop (if a box is given), resize and equalize. Used for BOTH training and recognition."""
-    if box is not None:
-        x, y, w, h = box
-        gray = gray[y:y + h, x:x + w]
-    gray = cv2.resize(gray, FACE_SIZE)
-    return cv2.equalizeHist(gray)
+class FaceEngine:
+    """Wraps the YuNet detector and the SFace feature extractor."""
 
+    def __init__(self):
+        if not hasattr(cv2, "FaceDetectorYN"):
+            raise ImportError(
+                "Your OpenCV is too old. Run: python -m pip install --upgrade opencv-contrib-python"
+            )
+        for path in (YUNET_PATH, SFACE_PATH):
+            if not os.path.isfile(path):
+                raise FileNotFoundError(
+                    f"Missing model file: {path}\nRun:  python download_models.py"
+                )
 
-def create_lbph():
-    if not hasattr(cv2, "face"):
-        raise ImportError(
-            "cv2.face not found. Run:\n"
-            "  pip uninstall opencv-python\n"
-            "  pip install opencv-contrib-python"
+        self.detector = cv2.FaceDetectorYN.create(
+            YUNET_PATH, "", (320, 320), DETECT_SCORE, 0.3, 5000
         )
-    return cv2.face.LBPHFaceRecognizer_create()
+        self.recognizer = cv2.FaceRecognizerSF.create(SFACE_PATH, "")
+
+    def detect(self, frame_bgr):
+        """Return detected faces (largest first). Each is a row from YuNet."""
+        h, w = frame_bgr.shape[:2]
+        self.detector.setInputSize((w, h))
+        _, faces = self.detector.detect(frame_bgr)
+        if faces is None:
+            return []
+        return sorted(faces, key=lambda f: f[2] * f[3], reverse=True)
+
+    def embed(self, frame_bgr, face):
+        """Align the face and return a normalized 128-d feature vector."""
+        aligned = self.recognizer.alignCrop(frame_bgr, face)
+        feature = self.recognizer.feature(aligned).flatten().astype(np.float32)
+        return feature / (np.linalg.norm(feature) + 1e-9)
+
+    @staticmethod
+    def box_of(face):
+        x, y, w, h = (int(v) for v in face[:4])
+        return (max(x, 0), max(y, 0), w, h)
 
 
 class FaceRecognizer:
     def __init__(self):
-        self.model = None
+        self.engine = FaceEngine()
         self.loaded = False
-        if os.path.isfile(MODEL_PATH):
-            self.model = create_lbph()
-            self.model.read(MODEL_PATH)
+        self.embeddings = None
+        self.labels = None
+        self.index = {}
+
+        if os.path.isfile(EMBEDDINGS_PATH):
+            data = np.load(EMBEDDINGS_PATH)
+            self.embeddings = data["embeddings"]
+            self.labels = data["labels"]
+            self.index = {
+                int(pid): np.where(self.labels == pid)[0]
+                for pid in np.unique(self.labels)
+            }
             self.loaded = True
         else:
-            print(f"[!] No trained model at {MODEL_PATH}. Run train.py first.")
+            print(f"[!] No trained data at {EMBEDDINGS_PATH}. Run train.py first.")
 
-    def identify(self, gray):
-        """
-        Returns a list of (box, person_id_or_None, confidence), largest face first.
-        person_id is None when the face is not recognized.
-        """
+    def _match(self, feature):
+        """Return (best_person_id, best_score) over all registered people."""
+        sims = self.embeddings @ feature
+        best_id, best_score = None, -1.0
+        for pid, rows in self.index.items():
+            top = np.sort(sims[rows])[::-1][:TOP_K]
+            score = float(top.mean())
+            if score > best_score:
+                best_id, best_score = pid, score
+        return best_id, best_score
+
+    def identify_detailed(self, frame_bgr):
+        """(box, best_person_id, score) for every face, ignoring the threshold. For debugging."""
         results = []
-        for box in detect_faces(gray):
+        for face in self.engine.detect(frame_bgr):
+            box = self.engine.box_of(face)
             if not self.loaded:
                 results.append((box, None, None))
                 continue
-            face = preprocess_face(gray, box)
-            label, confidence = self.model.predict(face)
-            person_id = label if confidence <= CONFIDENCE_THRESHOLD else None
-            results.append((box, person_id, float(confidence)))
+            best_id, score = self._match(self.engine.embed(frame_bgr, face))
+            results.append((box, best_id, score))
+        return results
+
+    def identify(self, frame_bgr):
+        """
+        Returns [(box, person_id_or_None, score)], largest face first.
+        person_id is None when the face is not recognized.
+        """
+        results = []
+        for box, best_id, score in self.identify_detailed(frame_bgr):
+            if best_id is not None and score >= COSINE_THRESHOLD:
+                results.append((box, best_id, score))
+            else:
+                results.append((box, None, score))
         return results

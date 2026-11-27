@@ -6,6 +6,9 @@ from tkinter import font
 from PIL import Image, ImageTk, ImageDraw
 from datetime import datetime
 
+import attendance
+from recognition import FaceRecognizer
+
 
 BG = "#050D1C"
 PANEL = "#0A1426"
@@ -21,7 +24,7 @@ root.configure(bg=BG)
 
 root.attributes("-fullscreen", True)
 
-root.bind("<Escape>", lambda event: root.destroy())
+root.bind("<Escape>", lambda event: close_application())
 
 
 header = tk.Frame(root, bg=BG, height=75)
@@ -238,9 +241,114 @@ def update_profile(person):
 
     record_value.config(text=person.get("Disciplinary Record", "--"))
 
-    display_profile_image(person["Image"])
+    image_path = person.get("Image")
+    if image_path and os.path.isfile(image_path):
+        display_profile_image(image_path)
+    else:
+        display_silhouette()
 
 clear_profile()
+
+
+# ==============================
+# FACE RECOGNITION STATE
+# ==============================
+
+recognizer = FaceRecognizer()
+
+PROCESS_EVERY = 2        # run recognition on every Nth frame (saves CPU)
+STREAK_NEEDED = 4        # same result this many times in a row before it is accepted
+LOST_AFTER = 2.0         # seconds with no face before the panel resets
+
+state = {
+    "frame": 0,
+    "results": [],        # latest (box, person_id, confidence) list, for drawing
+    "streak_key": "none", # person_id, None (= unknown) or "none" (= nothing yet)
+    "streak": 0,
+    "shown": "none",      # what the profile panel currently shows
+    "last_face_time": 0.0,
+}
+name_cache = {}
+
+
+def show_recognized(person_id, clean_frame, confidence):
+
+    person = attendance.get_person(person_id)
+
+    if person is None:
+        unknown_person()
+        return
+
+    name_cache[person_id] = person["Name"]
+
+    arrival = attendance.get_today_arrival(person_id)
+
+    if arrival is None:
+        # First time seen today: capture the image and record the arrival
+        arrival = attendance.log_arrival(
+            person_id, person["Name"], clean_frame, confidence
+        )
+
+    person["Time of Arrival"] = arrival
+    update_profile(person)
+
+
+def handle_results(clean_frame, results):
+
+    now = time.time()
+
+    if not results:
+        if state["shown"] != "none" and now - state["last_face_time"] > LOST_AFTER:
+            clear_profile()
+            state["shown"] = "none"
+            state["streak_key"] = "none"
+            state["streak"] = 0
+        return
+
+    state["last_face_time"] = now
+
+    # Only the largest (closest) face drives the profile panel
+    box, person_id, confidence = results[0]
+
+    if person_id == state["streak_key"]:
+        state["streak"] += 1
+    else:
+        state["streak_key"] = person_id
+        state["streak"] = 1
+
+    if state["streak"] >= STREAK_NEEDED and state["shown"] != person_id:
+
+        if person_id is None:
+            unknown_person()
+        else:
+            show_recognized(person_id, clean_frame, confidence)
+
+        state["shown"] = person_id
+
+
+def draw_results(rgb_frame):
+
+    """Draw boxes on the already-mirrored RGB frame."""
+
+    frame_width = rgb_frame.shape[1]
+
+    for (x, y, w, h), person_id, confidence in state["results"]:
+
+        x = frame_width - x - w       # mirror the box to match the flipped frame
+
+        if person_id is None:
+            color, label = (255, 80, 80), "UNKNOWN"
+        else:
+            if person_id not in name_cache:
+                person = attendance.get_person(person_id)
+                name_cache[person_id] = person["Name"] if person else f"ID {person_id}"
+            color, label = (0, 217, 154), name_cache[person_id]
+
+        cv2.rectangle(rgb_frame, (x, y), (x + w, y + h), color, 2)
+        cv2.putText(
+            rgb_frame, label, (x, max(y - 10, 20)),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2
+        )
 
 
 # ==============================
@@ -256,14 +364,27 @@ def update_camera():
 
     if ret:
 
+        # --- Recognition runs on the RAW (un-mirrored) frame ---
+        state["frame"] += 1
+
+        if state["frame"] % PROCESS_EVERY == 0:
+
+            state["results"] = recognizer.identify(frame)
+
+            handle_results(frame.copy(), state["results"])
+
+        # --- Display ---
+
         # Mirror the camera feed
-        frame = cv2.flip(frame, 1)
+        display = cv2.flip(frame, 1)
 
         # Convert BGR to RGB
-        frame = cv2.cvtColor(
-            frame,
+        display = cv2.cvtColor(
+            display,
             cv2.COLOR_BGR2RGB
         )
+
+        draw_results(display)
 
         # Get camera display dimensions
         width = camera_label.winfo_width()
@@ -271,12 +392,12 @@ def update_camera():
 
         if width > 10 and height > 10:
 
-            frame = cv2.resize(
-                frame,
+            display = cv2.resize(
+                display,
                 (width, height)
             )
 
-            image = Image.fromarray(frame)
+            image = Image.fromarray(display)
 
             photo = ImageTk.PhotoImage(image)
 

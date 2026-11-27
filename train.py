@@ -33,19 +33,20 @@ def registered_ids():
 
 
 def find_face(engine, image):
-    faces = engine.detect(image)
-    if faces:
-        return faces[0]
+    """Try several sizes and paddings. Returns (face, image_used) or None."""
+    engine.detector.setScoreThreshold(0.5)   # more forgiving while training
 
-    # Photo may be a tight face crop: add a border around it and try again
     h, w = image.shape[:2]
-    pad_y, pad_x = int(h * 0.4), int(w * 0.4)
-    padded = cv2.copyMakeBorder(
-        image, pad_y, pad_y, pad_x, pad_x, cv2.BORDER_REPLICATE
-    )
-    faces = engine.detect(padded)
-    if faces:
-        return faces[0], padded
+    scale = 640 / max(h, w)
+    resized = cv2.resize(image, None, fx=scale, fy=scale)
+
+    ph, pw = int(resized.shape[0] * 0.4), int(resized.shape[1] * 0.4)
+    padded = cv2.copyMakeBorder(resized, ph, ph, pw, pw, cv2.BORDER_REPLICATE)
+
+    for candidate in (resized, image, padded):
+        faces = engine.detect(candidate)
+        if faces:
+            return faces[0], candidate
     return None
 
 

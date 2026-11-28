@@ -32,10 +32,24 @@ def registered_ids():
     return ids
 
 
-def find_face(engine, image):
-    """Try several sizes and paddings. Returns (face, image_used) or None."""
-    engine.detector.setScoreThreshold(0.5)   # more forgiving while training
+MIN_SCORE = 0.85   # detector must be confident it is a real face
+MAX_YAW = 0.35     # 0 = looking straight at camera; higher allows more head turn
+MIN_FACE_PX = 60   # ignore tiny faces
 
+
+def is_good_face(face):
+    """Reject back-of-head, extreme side profiles and tiny/unsure detections."""
+    score = face[14]
+    right_eye_x, left_eye_x, nose_x = face[4], face[6], face[8]
+    eye_dist = abs(left_eye_x - right_eye_x)
+    if score < MIN_SCORE or face[2] < MIN_FACE_PX or eye_dist < 1:
+        return False
+    yaw = abs(nose_x - (right_eye_x + left_eye_x) / 2) / eye_dist
+    return yaw <= MAX_YAW
+
+
+def find_face(engine, image):
+    """Return (face, image_used) for a clear face, or None to skip the photo."""
     h, w = image.shape[:2]
     scale = 640 / max(h, w)
     resized = cv2.resize(image, None, fx=scale, fy=scale)
@@ -43,9 +57,9 @@ def find_face(engine, image):
     ph, pw = int(resized.shape[0] * 0.4), int(resized.shape[1] * 0.4)
     padded = cv2.copyMakeBorder(resized, ph, ph, pw, pw, cv2.BORDER_REPLICATE)
 
-    for candidate in (resized, image, padded):
+    for candidate in (resized, padded):
         faces = engine.detect(candidate)
-        if faces:
+        if faces and is_good_face(faces[0]):
             return faces[0], candidate
     return None
 
@@ -93,7 +107,7 @@ def main():
             labels.append(person_id)
             used += 1
 
-        print(f"Person {person_id}: {used} usable images, {no_face} without a detectable face")
+        print(f"Person {person_id}: {used} usable images, {no_face} skipped (no clear face / side or back view)")
         if used < 30:
             print(f"   [!] Few usable images for person {person_id} - recognition may be weak.")
 

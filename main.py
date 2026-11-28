@@ -1,5 +1,6 @@
 import os
 import time
+from collections import deque, Counter
 import cv2
 import tkinter as tk
 from tkinter import font
@@ -257,16 +258,17 @@ clear_profile()
 recognizer = FaceRecognizer()
 
 PROCESS_EVERY = 2        # run recognition on every Nth frame (saves CPU)
-STREAK_NEEDED = 4        # same result this many times in a row before it is accepted
+RECENT_FRAMES = 10       # look at the last N processed frames
+HITS_NEEDED = 3          # a person needs this many hits among them (need not be consecutive)
 LOST_AFTER = 2.0         # seconds with no face before the panel resets
 
 state = {
     "frame": 0,
     "results": [],        # latest (box, person_id, confidence) list, for drawing
-    "streak_key": "none", # person_id, None (= unknown) or "none" (= nothing yet)
-    "streak": 0,
+    "recent": deque(maxlen=RECENT_FRAMES),   # recent person_ids (None = not recognized)
     "shown": "none",      # what the profile panel currently shows
     "last_face_time": 0.0,
+    "best_conf": {},      # best score seen for each person during the current visit
 }
 name_cache = {}
 
@@ -301,29 +303,33 @@ def handle_results(clean_frame, results):
         if state["shown"] != "none" and now - state["last_face_time"] > LOST_AFTER:
             clear_profile()
             state["shown"] = "none"
-            state["streak_key"] = "none"
-            state["streak"] = 0
+            state["recent"].clear()
         return
 
     state["last_face_time"] = now
 
     # Only the largest (closest) face drives the profile panel
     box, person_id, confidence = results[0]
+    state["recent"].append(person_id)
 
-    if person_id == state["streak_key"]:
-        state["streak"] += 1
-    else:
-        state["streak_key"] = person_id
-        state["streak"] = 1
+    hits = Counter(p for p in state["recent"] if p is not None)
 
-    if state["streak"] >= STREAK_NEEDED and state["shown"] != person_id:
+    if hits:
+        # Most frequent recognized person among recent frames
+        candidate, count = hits.most_common(1)[0]
 
-        if person_id is None:
+        if count >= HITS_NEEDED and state["shown"] != candidate:
+            show_recognized(candidate, clean_frame, confidence)
+            state["shown"] = candidate
+        return
+
+    # Nobody recognized: only call it UNKNOWN after a full window of failures,
+    # so a person walking by with a turned head is not flagged immediately.
+    window_full = len(state["recent"]) == RECENT_FRAMES
+    if window_full and state["shown"] != None:
+        if state["shown"] == "none":
             unknown_person()
-        else:
-            show_recognized(person_id, clean_frame, confidence)
-
-        state["shown"] = person_id
+            state["shown"] = None
 
 
 def draw_results(rgb_frame):

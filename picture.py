@@ -1,7 +1,7 @@
 import cv2
 import os
 
-save_folder = "Sean"
+save_folder = "New_Ella"
 
 os.makedirs(save_folder, exist_ok=True)
 cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)

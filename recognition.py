@@ -8,11 +8,13 @@ SFACE_PATH = os.path.join(MODEL_DIR, "face_recognition_sface_2021dec.onnx")
 EMBEDDINGS_PATH = "trained_model/embeddings.npz"
 
 # Cosine similarity: HIGHER = better match (max 1.0).
+# OpenCV's recommended value is 0.363. 0.40 is a bit stricter.
 # Registered people show as UNKNOWN -> lower it (e.g. 0.33)
 # Strangers get matched             -> raise it (e.g. 0.45)
 COSINE_THRESHOLD = 0.40
 
 TOP_K = 5              # a person's score = average of their best K matches
+MIN_MARGIN = 0.05      # best person must beat the runner-up by this much (stops ID flipping)
 DETECT_SCORE = 0.7     # minimum face-detector confidence
 
 
@@ -35,7 +37,7 @@ class FaceEngine:
         )
         self.recognizer = cv2.FaceRecognizerSF.create(SFACE_PATH, "")
 
-    def detect(self, frame_bgr):
+    def detect(self, frame_bgr, ):
         """Return detected faces (largest first). Each is a row from YuNet."""
         h, w = frame_bgr.shape[:2]
         self.detector.setInputSize((w, h))
@@ -77,37 +79,40 @@ class FaceRecognizer:
             print(f"[!] No trained data at {EMBEDDINGS_PATH}. Run train.py first.")
 
     def _match(self, feature):
-        """Return (best_person_id, best_score) over all registered people."""
+        """Return (best_id, best_score, runner_up_score) over all registered people."""
         sims = self.embeddings @ feature
-        best_id, best_score = None, -1.0
+        scores = []
         for pid, rows in self.index.items():
             top = np.sort(sims[rows])[::-1][:TOP_K]
-            score = float(top.mean())
-            if score > best_score:
-                best_id, best_score = pid, score
-        return best_id, best_score
+            scores.append((float(top.mean()), pid))
+        scores.sort(reverse=True)
+        best_score, best_id = scores[0]
+        runner_up = scores[1][0] if len(scores) > 1 else 0.0
+        return best_id, best_score, runner_up
 
     def identify_detailed(self, frame_bgr):
-        """(box, best_person_id, score) for every face, ignoring the threshold. For debugging."""
+        """(box, best_id, score, runner_up) for every face, ignoring thresholds. For debugging."""
         results = []
         for face in self.engine.detect(frame_bgr):
             box = self.engine.box_of(face)
             if not self.loaded:
-                results.append((box, None, None))
+                results.append((box, None, None, None))
                 continue
-            best_id, score = self._match(self.engine.embed(frame_bgr, face))
-            results.append((box, best_id, score))
+            best_id, score, runner_up = self._match(self.engine.embed(frame_bgr, face))
+            results.append((box, best_id, score, runner_up))
         return results
 
     def identify(self, frame_bgr):
         """
         Returns [(box, person_id_or_None, score)], largest face first.
-        person_id is None when the face is not recognized.
+        person_id is None unless the match is strong AND clearly better than the runner-up.
         """
         results = []
-        for box, best_id, score in self.identify_detailed(frame_bgr):
-            if best_id is not None and score >= COSINE_THRESHOLD:
-                results.append((box, best_id, score))
-            else:
-                results.append((box, None, score))
+        for box, best_id, score, runner_up in self.identify_detailed(frame_bgr):
+            accepted = (
+                best_id is not None
+                and score >= COSINE_THRESHOLD
+                and score - runner_up >= MIN_MARGIN
+            )
+            results.append((box, best_id if accepted else None, score))
         return results

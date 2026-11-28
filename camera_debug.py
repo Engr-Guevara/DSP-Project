@@ -5,7 +5,7 @@ HIGHER score = better match. Note the scores you get when it is YOU
 (and when it's someone else) to choose a good COSINE_THRESHOLD.
 """
 import cv2
-from recognition import FaceRecognizer, COSINE_THRESHOLD
+from recognition import FaceRecognizer, COSINE_THRESHOLD, MIN_MARGIN
 
 recognizer = FaceRecognizer()
 print("Trained data loaded:", recognizer.loaded)
@@ -21,12 +21,13 @@ while True:
 
     results = recognizer.identify_detailed(frame)
 
-    for (x, y, w, h), best_id, score in results:
+    for (x, y, w, h), best_id, score, runner_up in results:
         if score is None:
             text, color = "face detected (no trained data)", (0, 200, 255)
         else:
-            ok = score >= COSINE_THRESHOLD
-            text = f"ID {best_id}  score {score:.2f}  {'MATCH' if ok else 'no match'}"
+            margin = score - runner_up
+            ok = score >= COSINE_THRESHOLD and margin >= MIN_MARGIN
+            text = f"ID {best_id}  score {score:.2f}  margin {margin:.2f}  {'MATCH' if ok else 'no match'}"
             color = (0, 220, 0) if ok else (0, 0, 255)
 
         cv2.rectangle(frame, (x, y), (x + w, y + h), color, 2)

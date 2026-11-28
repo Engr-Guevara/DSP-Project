@@ -18,6 +18,42 @@ def _connect():
     return sqlite3.connect(DB_PATH)
 
 
+# Columns the system needs. If your existing database was created from an older
+# schema, any missing ones are added automatically (existing data is untouched).
+EXPECTED_COLUMNS = {
+    "persons": {
+        "name": "TEXT", "age": "INTEGER", "gender": "TEXT",
+        "occupation": "TEXT", "description": "TEXT", "id_photo": "TEXT",
+    },
+    "attendance": {
+        "person_id": "INTEGER", "recognition_status": "TEXT", "timestamp": "TEXT",
+        "captured_image": "TEXT", "confidence": "REAL",
+    },
+}
+
+
+def ensure_schema():
+    if not os.path.isfile(DB_PATH):
+        print(f"[!] {DB_PATH} not found. Run database.py first.")
+        return
+
+    conn = _connect()
+    for table, columns in EXPECTED_COLUMNS.items():
+        existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if not existing:
+            print(f"[!] Table '{table}' is missing. Run database.py first.")
+            continue
+        for column, col_type in columns.items():
+            if column not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
+                print(f"[fixed] Added missing column {table}.{column}")
+    conn.commit()
+    conn.close()
+
+
+ensure_schema()
+
+
 def get_person(person_id):
     """Fetch a person from the database, shaped for main.py's profile panel."""
     conn = _connect()

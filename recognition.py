@@ -16,6 +16,7 @@ COSINE_THRESHOLD = 0.40
 TOP_K = 5              # a person's score = average of their best K matches
 MIN_MARGIN = 0.05      # best person must beat the runner-up by this much (stops ID flipping)
 DETECT_SCORE = 0.7     # minimum face-detector confidence
+EDGE_MARGIN = 5        # faces closer than this (pixels) to the frame edge count as cut off
 
 
 class FaceEngine:
@@ -93,9 +94,16 @@ class FaceRecognizer:
     def identify_detailed(self, frame_bgr):
         """(box, best_id, score, runner_up) for every face, ignoring thresholds. For debugging."""
         results = []
+        frame_h, frame_w = frame_bgr.shape[:2]
         for face in self.engine.detect(frame_bgr):
             box = self.engine.box_of(face)
-            if not self.loaded:
+            x, y, w, h = box
+            fully_visible = (
+                x > EDGE_MARGIN and y > EDGE_MARGIN
+                and x + w < frame_w - EDGE_MARGIN and y + h < frame_h - EDGE_MARGIN
+            )
+            # Cut-off faces (or no trained data) give score None = "no evidence"
+            if not self.loaded or not fully_visible:
                 results.append((box, None, None, None))
                 continue
             best_id, score, runner_up = self._match(self.engine.embed(frame_bgr, face))

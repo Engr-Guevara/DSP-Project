@@ -258,18 +258,18 @@ clear_profile()
 recognizer = FaceRecognizer()
 
 PROCESS_EVERY = 2        # run recognition on every Nth frame (saves CPU)
-RECENT_FRAMES = 10       # look at the last N processed frames
-HITS_NEEDED = 3          # a person needs this many hits among them (need not be consecutive)
-LOST_AFTER = 2.0         # seconds with no face before the panel resets
+RECENT_FRAMES = 10       # each face is judged over its last N usable frames
+HITS_NEEDED = 4          # the same person must match this many times among them
+LOST_AFTER = 2.0         # seconds with no face at all before the panel resets
+TRACK_TIMEOUT = 1.5      # forget a tracked face after this many seconds unseen
 
 state = {
     "frame": 0,
-    "results": [],        # latest (box, person_id, confidence) list, for drawing
-    "recent": deque(maxlen=RECENT_FRAMES),   # recent person_ids (None = not recognized)
-    "shown": "none",      # what the profile panel currently shows
+    "overlays": [],       # (box, label, color) per face, used for drawing
+    "shown": "none",      # panel: "none" = empty, None = UNKNOWN, or a person_id
     "last_face_time": 0.0,
-    "best_conf": {},      # best score seen for each person during the current visit
 }
+tracks = []               # one entry per face currently in view
 name_cache = {}
 
 
@@ -295,41 +295,119 @@ def show_recognized(person_id, clean_frame, confidence):
     update_profile(person)
 
 
+def person_name(person_id):
+
+    if person_id not in name_cache:
+        person = attendance.get_person(person_id)
+        name_cache[person_id] = person["Name"] if person else f"ID {person_id}"
+
+    return name_cache[person_id]
+
+
+def center(box):
+    x, y, w, h = box
+    return (x + w / 2, y + h / 2)
+
+
+def assign_tracks(results, now):
+
+    """Match each detected face to an existing track (or start a new one)."""
+
+    pairs = []
+    taken = set()
+
+    for result in results:
+
+        box = result[0]
+        cx, cy = center(box)
+        best, best_dist = None, None
+
+        for track in tracks:
+            if id(track) in taken:
+                continue
+            tx, ty = center(track["box"])
+            dist = ((cx - tx) ** 2 + (cy - ty) ** 2) ** 0.5
+            if dist < max(box[2], box[3]) * 0.8 and (best is None or dist < best_dist):
+                best, best_dist = track, dist
+
+        if best is None:
+            best = {
+                "box": box,
+                "votes": deque(maxlen=RECENT_FRAMES),
+                "scores": {},
+                "person": None,       # None = undecided, "unknown", or a person_id
+                "last_seen": now,
+            }
+            tracks.append(best)
+
+        taken.add(id(best))
+        best["box"] = box
+        best["last_seen"] = now
+        pairs.append((best, result))
+
+    return pairs
+
+
+def update_track(track, clean_frame):
+
+    votes = track["votes"]
+    hits = Counter(p for p in votes if p is not None)
+
+    if hits:
+        candidate, count = hits.most_common(1)[0]
+
+        if count >= HITS_NEEDED and track["person"] != candidate:
+            track["person"] = candidate
+            show_recognized(candidate, clean_frame, track["scores"][candidate])
+            state["shown"] = candidate
+        return
+
+    # Nobody matched: call it UNKNOWN only after a full window of failures
+    if track["person"] is None and len(votes) == RECENT_FRAMES:
+        track["person"] = "unknown"
+        if state["shown"] == "none":
+            unknown_person()
+            state["shown"] = None
+
+
 def handle_results(clean_frame, results):
 
     now = time.time()
 
+    pairs = assign_tracks(results, now)
+    tracks[:] = [t for t in tracks if now - t["last_seen"] <= TRACK_TIMEOUT]
+
     if not results:
+        state["overlays"] = []
         if state["shown"] != "none" and now - state["last_face_time"] > LOST_AFTER:
             clear_profile()
             state["shown"] = "none"
-            state["recent"].clear()
         return
 
     state["last_face_time"] = now
 
-    # Only the largest (closest) face drives the profile panel
-    box, person_id, confidence = results[0]
-    state["recent"].append(person_id)
+    for track, (box, person_id, score) in pairs:
 
-    hits = Counter(p for p in state["recent"] if p is not None)
+        if score is None:
+            continue    # face cut off by the edge: no evidence either way
 
-    if hits:
-        # Most frequent recognized person among recent frames
-        candidate, count = hits.most_common(1)[0]
+        track["votes"].append(person_id)
 
-        if count >= HITS_NEEDED and state["shown"] != candidate:
-            show_recognized(candidate, clean_frame, confidence)
-            state["shown"] = candidate
-        return
+        if person_id is not None:
+            track["scores"][person_id] = max(track["scores"].get(person_id, 0.0), score)
 
-    # Nobody recognized: only call it UNKNOWN after a full window of failures,
-    # so a person walking by with a turned head is not flagged immediately.
-    window_full = len(state["recent"]) == RECENT_FRAMES
-    if window_full and state["shown"] != None:
-        if state["shown"] == "none":
-            unknown_person()
-            state["shown"] = None
+        update_track(track, clean_frame)
+
+    overlays = []
+    for track, (box, person_id, score) in pairs:
+        if track["person"] == "unknown":
+            overlays.append((box, "UNKNOWN", (255, 80, 80)))
+        elif track["person"] is not None:
+            overlays.append((box, person_name(track["person"]), (0, 217, 154)))
+        else:
+            overlays.append((box, "", (255, 200, 0)))      # still analyzing
+
+    state["overlays"] = overlays
 
 
 def draw_results(rgb_frame):
@@ -338,23 +416,17 @@ def draw_results(rgb_frame):
 
     frame_width = rgb_frame.shape[1]
 
-    for (x, y, w, h), person_id, confidence in state["results"]:
+    for (x, y, w, h), label, color in state["overlays"]:
 
         x = frame_width - x - w       # mirror the box to match the flipped frame
 
-        if person_id is None:
-            color, label = (255, 80, 80), "UNKNOWN"
-        else:
-            if person_id not in name_cache:
-                person = attendance.get_person(person_id)
-                name_cache[person_id] = person["Name"] if person else f"ID {person_id}"
-            color, label = (0, 217, 154), name_cache[person_id]
-
         cv2.rectangle(rgb_frame, (x, y), (x + w, y + h), color, 2)
-        cv2.putText(
-            rgb_frame, label, (x, max(y - 10, 20)),
-            cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2
-        )
+
+        if label:
+            cv2.putText(
+                rgb_frame, label, (x, max(y - 10, 20)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2
+            )
 
 
 # ==============================
@@ -375,9 +447,14 @@ def update_camera():
 
         if state["frame"] % PROCESS_EVERY == 0:
 
-            state["results"] = recognizer.identify(frame)
-
-            handle_results(frame.copy(), state["results"])
+            try:
+                handle_results(frame.copy(), recognizer.identify(frame))
+            except Exception:
+                import traceback
+                error_text = traceback.format_exc()
+                if state.get("last_error") != error_text:     # print each new error once
+                    state["last_error"] = error_text
+                    print(error_text)
 
         # --- Display ---
 

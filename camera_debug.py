@@ -23,7 +23,7 @@ while True:
 
     for (x, y, w, h), best_id, score, runner_up in results:
         if score is None:
-            text, color = "face detected (no trained data)", (0, 200, 255)
+            text, color = "face cut off by edge / no trained data", (0, 200, 255)
         else:
             margin = score - runner_up
             ok = score >= COSINE_THRESHOLD and margin >= MIN_MARGIN

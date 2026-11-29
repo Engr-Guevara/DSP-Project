@@ -1,5 +1,7 @@
 import os
 import time
+import threading
+import traceback
 from collections import deque, Counter
 import cv2
 import tkinter as tk
@@ -257,14 +259,25 @@ clear_profile()
 
 recognizer = FaceRecognizer()
 
-PROCESS_EVERY = 2        # run recognition on every Nth frame (saves CPU)
 RECENT_FRAMES = 10       # each face is judged over its last N usable frames
-HITS_NEEDED = 4          # the same person must match this many times among them
-LOST_AFTER = 2.0         # seconds with no face at all before the panel resets
-TRACK_TIMEOUT = 1.5      # forget a tracked face after this many seconds unseen
+
+# How much evidence confirms a person. A face is confirmed when ANY rule is met:
+# (number of matching frames, minimum average of that many best scores).
+# Very clear matches confirm fast (good for people walking past); weaker matches
+# must hold up for longer (good for avoiding wrong identities).
+CONFIRM_RULES = [
+    (2, 0.60),
+    (3, 0.52),
+    (5, 0.47),
+]
+
+LOST_AFTER = 3.0         # seconds with no face at all before the panel resets
+TRACK_TIMEOUT = 2.5      # forget a tracked face after this many seconds unseen
+TRACK_MATCH_FACTOR = 2.0 # a face may move up to this many face-widths between checks and
+                         # still count as the same person (walking people move fast)
 
 state = {
-    "frame": 0,
+    "seq": 0,             # last recognition result already handled
     "overlays": [],       # (box, label, color) per face, used for drawing
     "shown": "none",      # panel: "none" = empty, None = UNKNOWN, or a person_id
     "last_face_time": 0.0,
@@ -285,11 +298,12 @@ def show_recognized(person_id, clean_frame, confidence):
 
     arrival = attendance.get_today_arrival(person_id)
 
-    if arrival is None:
-        # First time seen today: capture the image and record the arrival
-        arrival = attendance.log_arrival(
+    if attendance.should_log(person_id):
+        # Capture the image and record the arrival
+        logged_time = attendance.log_arrival(
             person_id, person["Name"], clean_frame, confidence
         )
+        arrival = arrival or logged_time
 
     person["Time of Arrival"] = arrival
     update_profile(person)
@@ -327,7 +341,7 @@ def assign_tracks(results, now):
                 continue
             tx, ty = center(track["box"])
             dist = ((cx - tx) ** 2 + (cy - ty) ** 2) ** 0.5
-            if dist < max(box[2], box[3]) * 0.8 and (best is None or dist < best_dist):
+            if dist < max(box[2], box[3]) * TRACK_MATCH_FACTOR and (best is None or dist < best_dist):
                 best, best_dist = track, dist
 
         if best is None:
@@ -335,6 +349,7 @@ def assign_tracks(results, now):
                 "box": box,
                 "votes": deque(maxlen=RECENT_FRAMES),
                 "scores": {},
+                "ignored": 0,         # frames where the face was unusable (tilted, tiny, ...)
                 "person": None,       # None = undecided, "unknown", or a person_id
                 "last_seen": now,
             }
@@ -348,6 +363,40 @@ def assign_tracks(results, now):
     return pairs
 
 
+def evidence_ok(scores):
+
+    """True if the match scores satisfy any rule in CONFIRM_RULES."""
+
+    ranked = sorted(scores, reverse=True)
+
+    for needed, minimum in CONFIRM_RULES:
+        if len(ranked) >= needed and sum(ranked[:needed]) / needed >= minimum:
+            return True
+
+    return False
+
+
+def report_track(track):
+
+    """Console note explaining why a face that passed by was not confirmed."""
+
+    if track["person"] not in (None, "unknown"):
+        return
+
+    hits = Counter(p for p in track["votes"] if p is not None)
+
+    if hits:
+        person_id, count = hits.most_common(1)[0]
+        top = [round(s, 2) for s in sorted(track["scores"][person_id], reverse=True)[:3]]
+        print(f"[pass not confirmed] best guess ID {person_id}: {count} matching frames, "
+              f"top scores {top}. Rules need {CONFIRM_RULES}")
+    elif track["votes"]:
+        print(f"[pass not confirmed] face usable in {len(track['votes'])} frames but matched nobody")
+    elif track["ignored"]:
+        print(f"[pass not confirmed] face seen but ignored in {track['ignored']} frames "
+              f"(cut off / tilted / too small / low detector confidence)")
+
+
 def update_track(track, clean_frame):
 
     votes = track["votes"]
@@ -355,14 +404,18 @@ def update_track(track, clean_frame):
 
     if hits:
         candidate, count = hits.most_common(1)[0]
+        scores = track["scores"][candidate]
 
-        if count >= HITS_NEEDED and track["person"] != candidate:
-            track["person"] = candidate
-            show_recognized(candidate, clean_frame, track["scores"][candidate])
-            state["shown"] = candidate
-        return
+        # Strong evidence only (see CONFIRM_RULES)
+        if evidence_ok(scores):
+            average = sum(scores) / len(scores)
+            if track["person"] != candidate:
+                track["person"] = candidate
+                show_recognized(candidate, clean_frame, average)
+                state["shown"] = candidate
+            return
 
-    # Nobody matched: call it UNKNOWN only after a full window of failures
+    # Not confirmed: call it UNKNOWN only after a full window of failures
     if track["person"] is None and len(votes) == RECENT_FRAMES:
         track["person"] = "unknown"
         if state["shown"] == "none":
@@ -375,7 +428,11 @@ def handle_results(clean_frame, results):
     now = time.time()
 
     pairs = assign_tracks(results, now)
-    tracks[:] = [t for t in tracks if now - t["last_seen"] <= TRACK_TIMEOUT]
+    alive = [t for t in tracks if now - t["last_seen"] <= TRACK_TIMEOUT]
+    for ended in tracks:
+        if ended not in alive:
+            report_track(ended)
+    tracks[:] = alive
 
     if not results:
         state["overlays"] = []
@@ -389,12 +446,13 @@ def handle_results(clean_frame, results):
     for track, (box, person_id, score) in pairs:
 
         if score is None:
-            continue    # face cut off by the edge: no evidence either way
+            track["ignored"] += 1
+            continue    # unusable face: no evidence either way
 
         track["votes"].append(person_id)
 
         if person_id is not None:
-            track["scores"][person_id] = max(track["scores"].get(person_id, 0.0), score)
+            track["scores"].setdefault(person_id, deque(maxlen=RECENT_FRAMES)).append(score)
 
         update_track(track, clean_frame)
 
@@ -434,6 +492,65 @@ def draw_results(rgb_frame):
 # ==============================
 
 cap = cv2.VideoCapture(0)
+cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)     # always work with the newest frame
+
+
+class RecognitionWorker(threading.Thread):
+
+    """
+    Runs face recognition in the background on the newest camera frame, as fast as it can,
+    so the video stays smooth AND people walking past get as many looks as possible.
+    """
+
+    def __init__(self, recognizer):
+        super().__init__(daemon=True)
+        self.recognizer = recognizer
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+        self.running = True
+        self.waiting_frame = None
+        self.result = None
+        self.sequence = 0
+        self.last_error = None
+
+    def submit(self, frame):
+        with self.lock:
+            self.waiting_frame = frame      # older unprocessed frames are skipped
+        self.wake.set()
+
+    def run(self):
+        while self.running:
+            self.wake.wait(0.5)
+            self.wake.clear()
+
+            with self.lock:
+                frame, self.waiting_frame = self.waiting_frame, None
+            if frame is None:
+                continue
+
+            try:
+                results = self.recognizer.identify(frame)
+            except Exception:
+                error_text = traceback.format_exc()
+                if error_text != self.last_error:       # print each new error once
+                    self.last_error = error_text
+                    print(error_text)
+                continue
+
+            with self.lock:
+                self.result = (frame, results)
+                self.sequence += 1
+
+    def latest(self, last_sequence):
+        """Return (result, sequence) if there is something new, else (None, last_sequence)."""
+        with self.lock:
+            if self.result is not None and self.sequence != last_sequence:
+                return self.result, self.sequence
+        return None, last_sequence
+
+
+worker = RecognitionWorker(recognizer)
+worker.start()
 
 
 def update_camera():
@@ -442,15 +559,15 @@ def update_camera():
 
     if ret:
 
-        # --- Recognition runs on the RAW (un-mirrored) frame ---
-        state["frame"] += 1
+        # --- Recognition runs in the background on the RAW (un-mirrored) frame ---
+        worker.submit(frame)
 
-        if state["frame"] % PROCESS_EVERY == 0:
+        item, state["seq"] = worker.latest(state["seq"])
 
+        if item is not None:
             try:
-                handle_results(frame.copy(), recognizer.identify(frame))
+                handle_results(*item)
             except Exception:
-                import traceback
                 error_text = traceback.format_exc()
                 if state.get("last_error") != error_text:     # print each new error once
                     state["last_error"] = error_text
@@ -506,6 +623,9 @@ root.after(100, update_camera)
 
 
 def close_application():
+
+    worker.running = False
+    worker.wake.set()
 
     if cap.isOpened():
         cap.release()

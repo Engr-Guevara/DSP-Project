@@ -16,7 +16,7 @@ import sqlite3
 import cv2
 import numpy as np
 
-from recognition import FaceEngine, EMBEDDINGS_PATH
+from recognition import FaceEngine, EMBEDDINGS_PATH, TRAIN_MIN_SCORE, TRAIN_MAX_YAW
 
 DATASET_PATH = "dataset"
 DB_PATH = "database/attendance_system.db"
@@ -32,20 +32,31 @@ def registered_ids():
     return ids
 
 
-MIN_SCORE = 0.85   # detector must be confident it is a real face
-MAX_YAW = 0.35     # 0 = looking straight at camera; higher allows more head turn
+MIN_SCORE = TRAIN_MIN_SCORE   # set in recognition.py (depends on SIDE_VIEW_MODE)
+MAX_YAW = TRAIN_MAX_YAW       # None = any head turn allowed
 MIN_FACE_PX = 60   # ignore tiny faces
 
 
 def is_good_face(face):
     """Reject back-of-head, extreme side profiles and tiny/unsure detections."""
     score = face[14]
-    right_eye_x, left_eye_x, nose_x = face[4], face[6], face[8]
-    eye_dist = abs(left_eye_x - right_eye_x)
+    right_eye = (face[4], face[5])
+    left_eye = (face[6], face[7])
+    nose = (face[8], face[9])
+
+    eye_x, eye_y = left_eye[0] - right_eye[0], left_eye[1] - right_eye[1]
+    eye_dist = (eye_x ** 2 + eye_y ** 2) ** 0.5
+
     if score < MIN_SCORE or face[2] < MIN_FACE_PX or eye_dist < 1:
         return False
-    yaw = abs(nose_x - (right_eye_x + left_eye_x) / 2) / eye_dist
-    return yaw <= MAX_YAW
+
+    mid_x = (right_eye[0] + left_eye[0]) / 2
+    mid_y = (right_eye[1] + left_eye[1]) / 2
+
+    # Nose offset measured ALONG the eye line, so a tilted head (roll)
+    # is not mistaken for a turned head (yaw).
+    yaw = abs((nose[0] - mid_x) * eye_x + (nose[1] - mid_y) * eye_y) / (eye_dist ** 2)
+    return MAX_YAW is None or yaw <= MAX_YAW
 
 
 def find_face(engine, image):

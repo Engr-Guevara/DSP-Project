@@ -96,6 +96,31 @@ def get_today_arrival(person_id):
     return None
 
 
+# None  = one arrival record per person per day.
+# Number = minutes, e.g. 30 = the same person can be logged again 30 minutes
+#          after their last record.
+ARRIVAL_COOLDOWN_MINUTES = None
+
+
+def should_log(person_id):
+    """Decide whether a newly confirmed person should get a new attendance record."""
+    if ARRIVAL_COOLDOWN_MINUTES is None:
+        return get_today_arrival(person_id) is None
+
+    conn = _connect()
+    row = conn.execute(
+        """SELECT MAX(timestamp) FROM attendance
+           WHERE person_id = ? AND recognition_status = 'Recognized'""",
+        (person_id,),
+    ).fetchone()
+    conn.close()
+
+    if not row or not row[0]:
+        return True
+    last = datetime.strptime(row[0], DB_TIME_FORMAT)
+    return (datetime.now() - last).total_seconds() >= ARRIVAL_COOLDOWN_MINUTES * 60
+
+
 def _append_to_excel(row):
     os.makedirs(os.path.dirname(EXCEL_PATH), exist_ok=True)
 

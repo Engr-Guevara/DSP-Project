@@ -4,12 +4,13 @@ import threading
 import traceback
 from collections import deque, Counter
 import cv2
+import numpy as np
 import tkinter as tk
 from tkinter import font
 from PIL import Image, ImageTk, ImageDraw
 from datetime import datetime
 
-import attendance
+import security_log
 from recognition import FaceRecognizer
 
 
@@ -216,16 +217,16 @@ def clear_profile():
     display_silhouette()
 
 
-def unknown_person():
+def unknown_person(label=None, arrival=None):
 
-    """Person detected, but not recognized."""
+    """Person detected, but not recognized. Shows their unknown_N label."""
 
-    values["Name"].config(text="UNKNOWN")
+    values["Name"].config(text=label or "UNKNOWN")
     values["Age"].config(text="--")
     values["Gender"].config(text="--")
 
     values["Time of Arrival"].config(
-        text=datetime.now().strftime("%b %d, %Y %H:%M:%S")
+        text=arrival or datetime.now().strftime("%b %d, %Y %H:%M:%S")
     )
 
     values["Occupation"].config(text="--")
@@ -271,6 +272,8 @@ CONFIRM_RULES = [
     (5, 0.47),
 ]
 
+UNKNOWN_MIN_FRAMES = 8   # usable frames without a confirmed match before a face is logged as unknown_N
+
 LOST_AFTER = 3.0         # seconds with no face at all before the panel resets
 TRACK_TIMEOUT = 2.5      # forget a tracked face after this many seconds unseen
 TRACK_MATCH_FACTOR = 2.0 # a face may move up to this many face-widths between checks and
@@ -288,7 +291,7 @@ name_cache = {}
 
 def show_recognized(person_id, clean_frame, confidence):
 
-    person = attendance.get_person(person_id)
+    person = security_log.get_person(person_id)
 
     if person is None:
         unknown_person()
@@ -296,11 +299,11 @@ def show_recognized(person_id, clean_frame, confidence):
 
     name_cache[person_id] = person["Name"]
 
-    arrival = attendance.get_today_arrival(person_id)
+    arrival = security_log.get_today_arrival(person_id)
 
-    if attendance.should_log(person_id):
+    if security_log.should_log(person_id):
         # Capture the image and record the arrival
-        logged_time = attendance.log_arrival(
+        logged_time = security_log.log_arrival(
             person_id, person["Name"], clean_frame, confidence
         )
         arrival = arrival or logged_time
@@ -312,7 +315,7 @@ def show_recognized(person_id, clean_frame, confidence):
 def person_name(person_id):
 
     if person_id not in name_cache:
-        person = attendance.get_person(person_id)
+        person = security_log.get_person(person_id)
         name_cache[person_id] = person["Name"] if person else f"ID {person_id}"
 
     return name_cache[person_id]
@@ -350,6 +353,9 @@ def assign_tracks(results, now):
                 "votes": deque(maxlen=RECENT_FRAMES),
                 "scores": {},
                 "ignored": 0,         # frames where the face was unusable (tilted, tiny, ...)
+                "features": deque(maxlen=RECENT_FRAMES),   # face fingerprints, for unknown people
+                "max_score": 0.0,     # closest score to any registered person
+                "label": None,        # "unknown_N" once logged as an unknown person
                 "person": None,       # None = undecided, "unknown", or a person_id
                 "last_seen": now,
             }
@@ -397,6 +403,30 @@ def report_track(track):
               f"(cut off / tilted / too small / low detector confidence)")
 
 
+def register_unknown(track, clean_frame):
+
+    """Give an unrecognized face an unknown_N number and log the visit."""
+
+    features = [f for f in track["features"] if f is not None]
+    if not features:
+        return
+
+    mean = np.mean(features, axis=0)
+    mean = mean / (np.linalg.norm(mean) + 1e-9)
+
+    unknown_id = security_log.find_or_create_unknown(mean)
+    label = f"unknown_{unknown_id}"
+    track["label"] = label
+
+    arrival = None
+    if security_log.should_log_unknown(label):
+        arrival = security_log.log_unknown(unknown_id, clean_frame, track["max_score"])
+
+    if state["shown"] == "none":
+        unknown_person(label, arrival)
+        state["shown"] = None
+
+
 def update_track(track, clean_frame):
 
     votes = track["votes"]
@@ -415,12 +445,10 @@ def update_track(track, clean_frame):
                 state["shown"] = candidate
             return
 
-    # Not confirmed: call it UNKNOWN only after a full window of failures
-    if track["person"] is None and len(votes) == RECENT_FRAMES:
+    # Not confirmed after enough usable frames: this is someone we do not know
+    if track["person"] is None and len(votes) >= UNKNOWN_MIN_FRAMES:
         track["person"] = "unknown"
-        if state["shown"] == "none":
-            unknown_person()
-            state["shown"] = None
+        register_unknown(track, clean_frame)
 
 
 def handle_results(clean_frame, results):
@@ -443,13 +471,15 @@ def handle_results(clean_frame, results):
 
     state["last_face_time"] = now
 
-    for track, (box, person_id, score) in pairs:
+    for track, (box, person_id, score, feature) in pairs:
 
         if score is None:
             track["ignored"] += 1
             continue    # unusable face: no evidence either way
 
         track["votes"].append(person_id)
+        track["features"].append(feature)
+        track["max_score"] = max(track["max_score"], score)
 
         if person_id is not None:
             track["scores"].setdefault(person_id, deque(maxlen=RECENT_FRAMES)).append(score)
@@ -457,9 +487,9 @@ def handle_results(clean_frame, results):
         update_track(track, clean_frame)
 
     overlays = []
-    for track, (box, person_id, score) in pairs:
+    for track, (box, person_id, score, feature) in pairs:
         if track["person"] == "unknown":
-            overlays.append((box, "UNKNOWN", (255, 80, 80)))
+            overlays.append((box, track["label"] or "UNKNOWN", (255, 80, 80)))
         elif track["person"] is not None:
             overlays.append((box, person_name(track["person"]), (0, 217, 154)))
         else:

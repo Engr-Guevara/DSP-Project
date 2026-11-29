@@ -163,7 +163,7 @@ class FaceRecognizer:
         return best_id, best_score, runner_up
 
     def identify_detailed(self, frame_bgr):
-        """(box, best_id, score, runner_up) for every face, ignoring thresholds. For debugging."""
+        """(box, best_id, score, runner_up, feature) for every face, ignoring thresholds. For debugging."""
         results = []
         frame_h, frame_w = frame_bgr.shape[:2]
         for face in self.engine.detect(frame_bgr):
@@ -171,23 +171,24 @@ class FaceRecognizer:
             # Unusable faces (cut off, tilted, turned, tiny, upside down) or no trained
             # data give score None = "no evidence either way"
             if not self.loaded or not usable_for_recognition(face, frame_bgr.shape):
-                results.append((box, None, None, None))
+                results.append((box, None, None, None, None))
                 continue
-            best_id, score, runner_up = self._match(self.engine.embed(frame_bgr, face))
-            results.append((box, best_id, score, runner_up))
+            feature = self.engine.embed(frame_bgr, face)
+            best_id, score, runner_up = self._match(feature)
+            results.append((box, best_id, score, runner_up, feature))
         return results
 
     def identify(self, frame_bgr):
         """
-        Returns [(box, person_id_or_None, score)], largest face first.
+        Returns [(box, person_id_or_None, score, feature)], largest face first.
         person_id is None unless the match is strong AND clearly better than the runner-up.
         """
         results = []
-        for box, best_id, score, runner_up in self.identify_detailed(frame_bgr):
+        for box, best_id, score, runner_up, feature in self.identify_detailed(frame_bgr):
             accepted = (
                 best_id is not None
                 and score >= COSINE_THRESHOLD
                 and score - runner_up >= MIN_MARGIN
             )
-            results.append((box, best_id if accepted else None, score))
+            results.append((box, best_id if accepted else None, score, feature))
         return results

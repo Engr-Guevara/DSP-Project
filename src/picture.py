@@ -1,18 +1,4 @@
-"""
-Guided face capture with automatic photo variations.
 
-    python capture_faces.py
-
-1. Type the folder name (use the person's ID number, e.g. 3 -> dataset/3/).
-2. Follow the on-screen pose prompts. The box turns GREEN when the face is
-   clear enough to use. Press SPACE to take each photo.
-3. When done, each photo is automatically edited (rotated, brightened,
-   darkened, saturated, desaturated). Variations where the face is no longer
-   clear are discarded, and the rest are saved into the folder.
-4. Then run:  python train.py
-
-Keys: SPACE = capture    ESC = finish early (keeps what you already took)
-"""
 import os
 import re
 import sqlite3
@@ -23,16 +9,12 @@ import cv2
 import numpy as np
 
 from recognition import FaceEngine, SIDE_VIEW_MODE
-from train import is_good_face      # same quality rule train.py uses
+from train import is_good_face     
 
 DATASET_ROOT = "dataset"
 DB_PATH = "database/attendance_system.db"
 EDGE_MARGIN = 5
 
-# (instruction shown on screen, how many photos to take)
-# TIP: stand where people will really stand, at the real camera's height and distance.
-# The box turns green only for angles the detector can actually see, which is also
-# what the camera will be able to recognize later.
 if SIDE_VIEW_MODE:
     POSES = [
         ("Look straight at the camera", 2),
@@ -42,8 +24,8 @@ if SIDE_VIEW_MODE:
         ("Turn your head about 30 degrees to YOUR RIGHT", 3),
         ("Turn your head about 45 degrees to YOUR RIGHT", 4),
         ("Turn as far RIGHT as you can while the box stays GREEN", 3),
-    ]   # 22 photos x 8 variations = up to 176 images
-else:
+    ]   
+    else:
     POSES = [
         ("Look straight at the camera", 5),
         ("Turn your head slightly to YOUR LEFT", 3),
@@ -52,25 +34,18 @@ else:
         ("Tilt your chin slightly DOWN", 2),
         ("Smile, looking at the camera", 3),
         ("Step back one pace, look at the camera", 3),
-    ]   # 21 photos x 8 variations = up to 168 images
+    ]   
 
-# Mirror image of each photo (gives you the opposite side too).
-# Set to False if the camera only ever sees ONE side of people's faces.
 ADD_MIRRORED = True
 
-# Variation settings
-ROTATIONS = (50, -50)    # degrees
+
+ROTATIONS = (50, -50)    
 BRIGHTEN_BY = 50
 DARKEN_BY = 50
-SATURATE = 1.5           # multiply color intensity
+SATURATE = 1.5           
 DESATURATE = 0.4
 
 WINDOW = "Face Capture - SPACE = capture, ESC = finish"
-
-
-# ------------------------------------------------------------------
-# Picture edits (same ideas as your picture editor)
-# ------------------------------------------------------------------
 
 def rotate(image, angle):
     h, w = image.shape[:2]
@@ -102,12 +77,8 @@ def make_variants(image):
     return variants
 
 
-# ------------------------------------------------------------------
-# Quality check
-# ------------------------------------------------------------------
 
 def check_face(engine, image):
-    """Return (box_or_None, usable). Usable = clear, fully visible, not turned too far."""
     faces = engine.detect(image)
     if not faces:
         return None, False
@@ -121,11 +92,6 @@ def check_face(engine, image):
         and x + w < img_w - EDGE_MARGIN and y + h < img_h - EDGE_MARGIN
     )
     return box, bool(fully_visible and is_good_face(face))
-
-
-# ------------------------------------------------------------------
-# Setup helpers
-# ------------------------------------------------------------------
 
 def show_registered_people():
     if not os.path.isfile(DB_PATH):
@@ -164,11 +130,6 @@ def open_camera():
         cap = cv2.VideoCapture(0)
     return cap
 
-
-# ------------------------------------------------------------------
-# Capture
-# ------------------------------------------------------------------
-
 def draw_banner(display, lines):
     cv2.rectangle(display, (0, 0), (display.shape[1], 12 + 32 * len(lines)), (0, 0, 0), -1)
     for i, (text, color) in enumerate(lines):
@@ -191,7 +152,7 @@ def capture_photos(engine):
 
         box, usable = check_face(engine, frame)
 
-        display = cv2.flip(frame, 1)           # mirror preview (the saved photo is NOT mirrored)
+        display = cv2.flip(frame, 1)           
         if box is not None:
             x, y, w, h = box
             x = display.shape[1] - x - w
@@ -225,10 +186,6 @@ def capture_photos(engine):
     cv2.destroyAllWindows()
     return captured
 
-
-# ------------------------------------------------------------------
-# Edit, filter and save
-# ------------------------------------------------------------------
 
 def save_variants(engine, captured, folder):
     session = datetime.now().strftime("%Y%m%d_%H%M%S")

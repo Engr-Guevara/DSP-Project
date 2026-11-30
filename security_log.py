@@ -13,8 +13,6 @@ EXCEL_PATH = "exports/security_log.xlsx"
 DB_TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 DISPLAY_TIME_FORMAT = "%b %d, %Y %H:%M:%S"
 
-# Two unknown faces with at least this similarity are treated as the SAME stranger.
-# Too low -> different strangers get merged. Too high -> one stranger gets many numbers.
 UNKNOWN_MATCH_THRESHOLD = 0.45
 EXCEL_HEADERS = ["Date", "Person ID", "Name", "Time of Arrival", "Captured Image", "Confidence"]
 
@@ -23,8 +21,6 @@ def _connect():
     return sqlite3.connect(DB_PATH)
 
 
-# Columns the system needs. If your existing database was created from an older
-# schema, any missing ones are added automatically (existing data is untouched).
 EXPECTED_COLUMNS = {
     "persons": {
         "name": "TEXT", "age": "INTEGER", "gender": "TEXT",
@@ -52,7 +48,6 @@ def ensure_schema():
             if column not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
                 print(f"[fixed] Added missing column {table}.{column}")
-    # Faces of people who are not registered, so the same stranger keeps the same number
     conn.execute("""
         CREATE TABLE IF NOT EXISTS unknown_people (
             unknown_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -69,7 +64,6 @@ ensure_schema()
 
 
 def get_person(person_id):
-    """Fetch a person from the database, shaped for main.py's profile panel."""
     conn = _connect()
     row = conn.execute(
         """SELECT name, age, gender, occupation, description, id_photo
@@ -87,14 +81,12 @@ def get_person(person_id):
         "Age": age if age is not None else "--",
         "Gender": gender or "--",
         "Occupation": occupation or "--",
-        # The DB has no disciplinary column, so the description field is shown here
         "Disciplinary Record": description or "--",
         "Image": id_photo,
     }
 
 
 def get_today_arrival(person_id):
-    """Return today's first arrival time (display format) or None if not yet logged."""
     today = datetime.now().strftime("%Y-%m-%d")
     conn = _connect()
     row = conn.execute(
@@ -110,14 +102,10 @@ def get_today_arrival(person_id):
     return None
 
 
-# None  = one arrival record per person per day.
-# Number = minutes, e.g. 30 = the same person can be logged again 30 minutes
-#          after their last record.
 ARRIVAL_COOLDOWN_MINUTES = None
 
 
 def should_log(person_id):
-    """Decide whether a newly confirmed person should get a new security log record."""
     if ARRIVAL_COOLDOWN_MINUTES is None:
         return get_today_arrival(person_id) is None
 
@@ -154,8 +142,6 @@ def _append_to_excel(row):
 
 
 def _image_path(label, now):
-    """captured_images/<date>/<label>_<h-mm am/pm>.jpg   e.g. person_1_12-30am.jpg
-    (Windows does not allow ':' in file names, so '-' is used in the time.)"""
     folder = os.path.join(CAPTURE_FOLDER, now.strftime("%Y-%m-%d"))
     os.makedirs(folder, exist_ok=True)
 
@@ -172,7 +158,6 @@ def _image_path(label, now):
 
 
 def _save_record(label, person_id, status, excel_id, excel_name, frame_bgr, confidence):
-    """Save the image, the database row and the Excel row. Returns the display time."""
     now = datetime.now()
 
     image_path = _image_path(label, now)
@@ -204,15 +189,11 @@ def _save_record(label, person_id, status, excel_id, excel_name, frame_bgr, conf
 
 
 def log_arrival(person_id, name, frame_bgr, confidence):
-    """Registered person: record the arrival. Returns the display time."""
     return _save_record(f"person_{person_id}", person_id, "Recognized",
                         person_id, name, frame_bgr, confidence)
 
 
-# ---------------------------- unknown people ----------------------------
-
 def find_or_create_unknown(feature):
-    """Return the unknown_id of this face, creating a new unknown_N if it is a new stranger."""
     feature = np.asarray(feature, dtype=np.float32).flatten()
     feature = feature / (np.linalg.norm(feature) + 1e-9)
 
@@ -227,7 +208,7 @@ def find_or_create_unknown(feature):
             best_id, best_score, best_vec, best_samples = unknown_id, score, vec, samples
 
     if best_id is not None and best_score >= UNKNOWN_MATCH_THRESHOLD:
-        merged = best_vec * best_samples + feature            # running average
+        merged = best_vec * best_samples + feature          
         merged = (merged / (np.linalg.norm(merged) + 1e-9)).astype(np.float32)
         conn.execute(
             "UPDATE unknown_people SET embedding = ?, samples = ? WHERE unknown_id = ?",
@@ -247,7 +228,6 @@ def find_or_create_unknown(feature):
 
 
 def should_log_unknown(label):
-    """Same rule as should_log(), applied to an unknown_N label."""
     conn = _connect()
 
     if ARRIVAL_COOLDOWN_MINUTES is None:
@@ -271,7 +251,5 @@ def should_log_unknown(label):
 
 
 def log_unknown(unknown_id, frame_bgr, confidence):
-    """Unregistered person: record the visit under unknown_<id>. Returns the display time.
-    `confidence` is the closest score this face had to any registered person (for review)."""
     label = f"unknown_{unknown_id}"
     return _save_record(label, None, "Unknown", label, "Unknown", frame_bgr, confidence)

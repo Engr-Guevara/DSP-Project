@@ -1,11 +1,3 @@
-"""
-Downloads the two face models used by the system into ./models  (run once).
-
-    python download_models.py
-
-If the download fails, open these links in your browser, save the files into a
-folder named "models" next to main.py, and keep the exact file names:
-"""
 import os
 import urllib.request
 
@@ -33,7 +25,6 @@ for name, url in FILES.items():
         print(f"  FAILED: {error}\n  Download manually: {url}")
         continue
 
-    # A tiny file means we got a text pointer instead of the real model
     if os.path.getsize(path) < 100_000:
         print(f"  Downloaded file looks wrong. Download manually: {url}")
     else:

@@ -1,15 +1,3 @@
-"""
-Builds the face database from your captured images.
-
-Folder layout (folder name = person_id from the `persons` table):
-
-    dataset/
-        1/   img001.jpg ... img150.jpg
-        2/   ...
-        person_3/  ...      <- "person_3" also works
-
-Run:  python train.py
-"""
 import os
 import re
 import sqlite3
@@ -32,13 +20,12 @@ def registered_ids():
     return ids
 
 
-MIN_SCORE = TRAIN_MIN_SCORE   # set in recognition.py (depends on SIDE_VIEW_MODE)
-MAX_YAW = TRAIN_MAX_YAW       # None = any head turn allowed
-MIN_FACE_PX = 60   # ignore tiny faces
+MIN_SCORE = TRAIN_MIN_SCORE   
+MAX_YAW = TRAIN_MAX_YAW       
+MIN_FACE_PX = 60   
 
 
 def is_good_face(face):
-    """Reject back-of-head, extreme side profiles and tiny/unsure detections."""
     score = face[14]
     right_eye = (face[4], face[5])
     left_eye = (face[6], face[7])
@@ -53,14 +40,11 @@ def is_good_face(face):
     mid_x = (right_eye[0] + left_eye[0]) / 2
     mid_y = (right_eye[1] + left_eye[1]) / 2
 
-    # Nose offset measured ALONG the eye line, so a tilted head (roll)
-    # is not mistaken for a turned head (yaw).
     yaw = abs((nose[0] - mid_x) * eye_x + (nose[1] - mid_y) * eye_y) / (eye_dist ** 2)
     return MAX_YAW is None or yaw <= MAX_YAW
 
 
 def find_face(engine, image):
-    """Return (face, image_used) for a clear face, or None to skip the photo."""
     h, w = image.shape[:2]
     scale = 640 / max(h, w)
     resized = cv2.resize(image, None, fx=scale, fy=scale)
@@ -110,7 +94,7 @@ def main():
                 continue
 
             if isinstance(found, tuple):
-                face, image = found      # padded image
+                face, image = found     
             else:
                 face = found
 

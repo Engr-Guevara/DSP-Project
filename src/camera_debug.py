@@ -1,15 +1,3 @@
-"""
-Shows exactly what the recognizer sees. Run:  python debug_camera.py   (Q to quit)
-
-For every face it shows either
-  - the best match: ID, score (HIGHER = better), margin over the runner-up, MATCH / no match
-  - or the reason the face is ignored (cut off, tilted, too small, turned too far...)
-plus the face's yaw (head turn), roll (tilt) and detector confidence.
-
-Use it at the REAL camera position, with people at their usual side angles.
-If a side angle gets a box and a decent score, the system can use it.
-If there is NO box at all at some angle, the detector cannot see faces that turned.
-"""
 import cv2
 from recognition import (
     FaceRecognizer, COSINE_THRESHOLD, MIN_MARGIN, SIDE_VIEW_MODE,

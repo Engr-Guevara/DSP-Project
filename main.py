@@ -10,6 +10,21 @@ from tkinter import font
 from PIL import Image, ImageTk, ImageDraw
 from datetime import datetime
 
+# ----------------------------------------------------------------------
+# Raspberry Pi settings (edit these first)
+# ----------------------------------------------------------------------
+CAMERA_INDEX = 0          # or a path such as "/dev/v4l/by-id/usb-...-video-index0"
+CAPTURE_WIDTH = 640       # 640 x 480 keeps YuNet fast on the Pi 4
+CAPTURE_HEIGHT = 480
+CAPTURE_FPS = 30
+UI_REFRESH_MS = 33        # screen redraw interval (33 ms is about 30 fps)
+SHOW_TIMING = True        # print how long recognition takes per frame
+
+# Make every relative path (models/, database/, trained_model/, exports/,
+# captured_images/) resolve next to this file, even when the program is
+# started from another folder or at boot. This must run before the imports below.
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
+
 import security_log
 from recognition import FaceRecognizer
 
@@ -109,7 +124,7 @@ def display_silhouette(event=None):
 
     image = silhouette_image.resize(
         (width, height),
-        Image.Resampling.LANCZOS
+        Image.LANCZOS
     )
 
     photo = ImageTk.PhotoImage(image)
@@ -132,7 +147,7 @@ def display_profile_image(image_path):
 
     image = image.resize(
         (width, height),
-        Image.Resampling.LANCZOS
+        Image.LANCZOS
     )
 
     photo = ImageTk.PhotoImage(image)
@@ -201,13 +216,7 @@ for index, field in enumerate(fields):
     values[field] = value_label
 
 
-# ==============================
-# PROFILE UPDATE FUNCTIONS
-# ==============================
-
 def clear_profile():
-
-    """Default state: nobody detected."""
 
     for field in fields:
         values[field].config(text="--")
@@ -218,8 +227,6 @@ def clear_profile():
 
 
 def unknown_person(label=None, arrival=None):
-
-    """Person detected, but not recognized. Shows their unknown_N label."""
 
     values["Name"].config(text=label or "UNKNOWN")
     values["Age"].config(text="--")
@@ -253,39 +260,30 @@ def update_profile(person):
 
 clear_profile()
 
-
-# ==============================
-# FACE RECOGNITION STATE
-# ==============================
-
 recognizer = FaceRecognizer()
 
-RECENT_FRAMES = 10       # each face is judged over its last N usable frames
+RECENT_FRAMES = 10       
 
-# How much evidence confirms a person. A face is confirmed when ANY rule is met:
-# (number of matching frames, minimum average of that many best scores).
-# Very clear matches confirm fast (good for people walking past); weaker matches
-# must hold up for longer (good for avoiding wrong identities).
 CONFIRM_RULES = [
     (2, 0.60),
     (3, 0.52),
     (5, 0.47),
 ]
 
-UNKNOWN_MIN_FRAMES = 8   # usable frames without a confirmed match before a face is logged as unknown_N
+UNKNOWN_MIN_FRAMES = 8   
 
-LOST_AFTER = 3.0         # seconds with no face at all before the panel resets
-TRACK_TIMEOUT = 2.5      # forget a tracked face after this many seconds unseen
-TRACK_MATCH_FACTOR = 2.0 # a face may move up to this many face-widths between checks and
-                         # still count as the same person (walking people move fast)
+LOST_AFTER = 3.0         
+TRACK_TIMEOUT = 2.5      
+TRACK_MATCH_FACTOR = 2.0 
+                         
 
 state = {
-    "seq": 0,             # last recognition result already handled
-    "overlays": [],       # (box, label, color) per face, used for drawing
-    "shown": "none",      # panel: "none" = empty, None = UNKNOWN, or a person_id
+    "seq": 0,             
+    "overlays": [],       
+    "shown": "none",      
     "last_face_time": 0.0,
 }
-tracks = []               # one entry per face currently in view
+tracks = []              
 name_cache = {}
 
 
@@ -302,7 +300,6 @@ def show_recognized(person_id, clean_frame, confidence):
     arrival = security_log.get_today_arrival(person_id)
 
     if security_log.should_log(person_id):
-        # Capture the image and record the arrival
         logged_time = security_log.log_arrival(
             person_id, person["Name"], clean_frame, confidence
         )
@@ -328,8 +325,6 @@ def center(box):
 
 def assign_tracks(results, now):
 
-    """Match each detected face to an existing track (or start a new one)."""
-
     pairs = []
     taken = set()
 
@@ -352,11 +347,11 @@ def assign_tracks(results, now):
                 "box": box,
                 "votes": deque(maxlen=RECENT_FRAMES),
                 "scores": {},
-                "ignored": 0,         # frames where the face was unusable (tilted, tiny, ...)
-                "features": deque(maxlen=RECENT_FRAMES),   # face fingerprints, for unknown people
-                "max_score": 0.0,     # closest score to any registered person
-                "label": None,        # "unknown_N" once logged as an unknown person
-                "person": None,       # None = undecided, "unknown", or a person_id
+                "ignored": 0,        
+                "features": deque(maxlen=RECENT_FRAMES),   
+                "max_score": 0.0,     
+                "label": None,        
+                "person": None,       
                 "last_seen": now,
             }
             tracks.append(best)
@@ -371,8 +366,6 @@ def assign_tracks(results, now):
 
 def evidence_ok(scores):
 
-    """True if the match scores satisfy any rule in CONFIRM_RULES."""
-
     ranked = sorted(scores, reverse=True)
 
     for needed, minimum in CONFIRM_RULES:
@@ -384,8 +377,7 @@ def evidence_ok(scores):
 
 def report_track(track):
 
-    """Console note explaining why a face that passed by was not confirmed."""
-
+    
     if track["person"] not in (None, "unknown"):
         return
 
@@ -404,8 +396,6 @@ def report_track(track):
 
 
 def register_unknown(track, clean_frame):
-
-    """Give an unrecognized face an unknown_N number and log the visit."""
 
     features = [f for f in track["features"] if f is not None]
     if not features:
@@ -436,7 +426,6 @@ def update_track(track, clean_frame):
         candidate, count = hits.most_common(1)[0]
         scores = track["scores"][candidate]
 
-        # Strong evidence only (see CONFIRM_RULES)
         if evidence_ok(scores):
             average = sum(scores) / len(scores)
             if track["person"] != candidate:
@@ -444,8 +433,6 @@ def update_track(track, clean_frame):
                 show_recognized(candidate, clean_frame, average)
                 state["shown"] = candidate
             return
-
-    # Not confirmed after enough usable frames: this is someone we do not know
     if track["person"] is None and len(votes) >= UNKNOWN_MIN_FRAMES:
         track["person"] = "unknown"
         register_unknown(track, clean_frame)
@@ -475,8 +462,7 @@ def handle_results(clean_frame, results):
 
         if score is None:
             track["ignored"] += 1
-            continue    # unusable face: no evidence either way
-
+            continue    
         track["votes"].append(person_id)
         track["features"].append(feature)
         track["max_score"] = max(track["max_score"], score)
@@ -493,20 +479,18 @@ def handle_results(clean_frame, results):
         elif track["person"] is not None:
             overlays.append((box, person_name(track["person"]), (0, 217, 154)))
         else:
-            overlays.append((box, "", (255, 200, 0)))      # still analyzing
+            overlays.append((box, "", (255, 200, 0)))
 
     state["overlays"] = overlays
 
 
 def draw_results(rgb_frame):
 
-    """Draw boxes on the already-mirrored RGB frame."""
-
     frame_width = rgb_frame.shape[1]
 
     for (x, y, w, h), label, color in state["overlays"]:
 
-        x = frame_width - x - w       # mirror the box to match the flipped frame
+        x = frame_width - x - w    
 
         cv2.rectangle(rgb_frame, (x, y), (x + w, y + h), color, 2)
 
@@ -517,20 +501,28 @@ def draw_results(rgb_frame):
             )
 
 
-# ==============================
-# OPENCV CAMERA
-# ==============================
+def open_camera():
+    camera = cv2.VideoCapture(CAMERA_INDEX, cv2.CAP_V4L2)
+    # MJPG must be set first: a USB 2.0 webcam cannot send uncompressed 1080p at 30 fps.
+    camera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+    camera.set(cv2.CAP_PROP_FRAME_WIDTH, CAPTURE_WIDTH)
+    camera.set(cv2.CAP_PROP_FRAME_HEIGHT, CAPTURE_HEIGHT)
+    camera.set(cv2.CAP_PROP_FPS, CAPTURE_FPS)
+    camera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
-cap = cv2.VideoCapture(0)
-cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)     # always work with the newest frame
+    if not camera.isOpened():
+        print(f"[!] Could not open camera {CAMERA_INDEX}. Check: ls /dev/video*")
+    else:
+        print(f"[camera] requested {CAPTURE_WIDTH}x{CAPTURE_HEIGHT} @ {CAPTURE_FPS} fps, got "
+              f"{camera.get(cv2.CAP_PROP_FRAME_WIDTH):.0f}x{camera.get(cv2.CAP_PROP_FRAME_HEIGHT):.0f} "
+              f"@ {camera.get(cv2.CAP_PROP_FPS):.0f} fps")
+    return camera
+
+
+cap = open_camera()
 
 
 class RecognitionWorker(threading.Thread):
-
-    """
-    Runs face recognition in the background on the newest camera frame, as fast as it can,
-    so the video stays smooth AND people walking past get as many looks as possible.
-    """
 
     def __init__(self, recognizer):
         super().__init__(daemon=True)
@@ -542,10 +534,11 @@ class RecognitionWorker(threading.Thread):
         self.result = None
         self.sequence = 0
         self.last_error = None
+        self.timings = []
 
     def submit(self, frame):
         with self.lock:
-            self.waiting_frame = frame      # older unprocessed frames are skipped
+            self.waiting_frame = frame     
         self.wake.set()
 
     def run(self):
@@ -559,10 +552,18 @@ class RecognitionWorker(threading.Thread):
                 continue
 
             try:
+                started = time.perf_counter()
                 results = self.recognizer.identify(frame)
+                if SHOW_TIMING:
+                    self.timings.append((time.perf_counter() - started) * 1000)
+                    if len(self.timings) >= 30:
+                        average = sum(self.timings) / len(self.timings)
+                        print(f"[timing] recognition averages {average:.0f} ms per frame "
+                              f"(about {1000 / average:.1f} frames/s) over {len(self.timings)} frames")
+                        self.timings.clear()
             except Exception:
                 error_text = traceback.format_exc()
-                if error_text != self.last_error:       # print each new error once
+                if error_text != self.last_error:      
                     self.last_error = error_text
                     print(error_text)
                 continue
@@ -572,7 +573,6 @@ class RecognitionWorker(threading.Thread):
                 self.sequence += 1
 
     def latest(self, last_sequence):
-        """Return (result, sequence) if there is something new, else (None, last_sequence)."""
         with self.lock:
             if self.result is not None and self.sequence != last_sequence:
                 return self.result, self.sequence
@@ -588,8 +588,6 @@ def update_camera():
     ret, frame = cap.read()
 
     if ret:
-
-        # --- Recognition runs in the background on the RAW (un-mirrored) frame ---
         worker.submit(frame)
 
         item, state["seq"] = worker.latest(state["seq"])
@@ -599,16 +597,13 @@ def update_camera():
                 handle_results(*item)
             except Exception:
                 error_text = traceback.format_exc()
-                if state.get("last_error") != error_text:     # print each new error once
+                if state.get("last_error") != error_text:   
                     state["last_error"] = error_text
                     print(error_text)
 
-        # --- Display ---
-
-        # Mirror the camera feed
+    
         display = cv2.flip(frame, 1)
 
-        # Convert BGR to RGB
         display = cv2.cvtColor(
             display,
             cv2.COLOR_BGR2RGB
@@ -616,7 +611,6 @@ def update_camera():
 
         draw_results(display)
 
-        # Get camera display dimensions
         width = camera_label.winfo_width()
         height = camera_label.winfo_height()
 
@@ -641,12 +635,7 @@ def update_camera():
             image=""
         )
 
-    root.after(15, update_camera)
-
-
-# ==============================
-# START APPLICATION
-# ==============================
+    root.after(UI_REFRESH_MS, update_camera)
 
 root.after(100, display_silhouette)
 root.after(100, update_camera)
